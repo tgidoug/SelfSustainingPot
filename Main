@@ -2,10 +2,6 @@ from machine import Pin, ADC, I2C, PWM
 import dht
 import time
 
-# ==================================================
-# CALIBRATION: replace None with YOUR measured values
-# ==================================================
-
 SOIL_DRY_RAW = 15000       # Higher raw reading in dry soil
 SOIL_WET_RAW = 800       # Lower reading in thoroughly wet,
                           # drained soil
@@ -16,11 +12,7 @@ LIGHT_PEAK_RAW = 65000     # Reading in direct peak sunlight
 # These are relative calibrated percentages,
 # NOT laboratory soil-water content or PAR measurements.
 
-# ==================================================
-# CONTROL SETTINGS
-# ==================================================
-
-SOIL_START_PERCENT = 40
+SOIL_START_PERCENT = 20
 SOIL_STOP_PERCENT = 60
 
 # Each reading below is an average of 10 ADC samples.
@@ -32,23 +24,21 @@ SHADE_CLOSE_F = 86
 SHADE_EMERGENCY_F = 95
 SHADE_OPEN_F = 81
 
-LIGHT_CLOSE_PERCENT = 80
-LIGHT_OPEN_PERCENT = 70
+LIGHT_CLOSE_PERCENT = 100
+LIGHT_OPEN_PERCENT = 80
 SUNLIGHT_MIN_PERCENT = 30
 SUNLIGHT_TARGET_HOURS = 6
 
 # One watering event at most once every rolling 24 hours.
 # This is the MAXIMUM pump run time, even if moisture is still low.
-# Keep short for testing; measure delivered water before increasing.
-PUMP_DOSE_SECONDS = 2
+PUMP_DOSE_SECONDS = 20
 SOIL_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000
 WATER_LOCKOUT_MS = 24 * 60 * 60 * 1000
 
 # Prevent another immediate watering after a restart
-STARTUP_WATER_WAIT_MS = 30 * 60 * 1000
+STARTUP_WATER_WAIT_MS = 2 * 30 * 60 * 1000
 
-# Use your verified servo positions.
-# Swap these if the canopy moves in the wrong direction.
+# Servo Positions
 SERVO_OPEN_US = 1500
 SERVO_CLOSED_US = 2325
 SERVO_MOVE_SECONDS = 1
@@ -458,9 +448,6 @@ try:
 
         if remaining > 0:
             time.sleep_ms(remaining)
-
-except KeyboardInterrupt:
-    print("\nProgram stopped")
 
 finally:
     pump.value(0)
