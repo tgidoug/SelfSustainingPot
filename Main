@@ -2,17 +2,17 @@ from machine import Pin, ADC, I2C, PWM
 import dht
 import time
 
-# --- Physical pump output ---
+# Pump Output
 PUMP_OUTPUT_ENABLED = True  # False: PRINT pump actions only. No water delivered.
 # Enable real output only after checking wiring and motor-spike protection.
 # A software timeout does NOT provide electrical flyback protection.
 
-# --- Soil calibration: YOUR successfully tested values ---
+# Soil calibration
 SOIL_DRY_RAW = 50000
 SOIL_WET_RAW = 20000
 # These percentages are relative calibration, NOT actual soil water content.
 
-# --- Light calibration: TEMPORARY demonstration references ---
+# Light calibration
 LIGHT_DARK_RAW = 0
 LIGHT_PEAK_RAW = 3000
 LIGHT_REFERENCES_TEMPORARY = True  # Informational notice, not a warning fault.
@@ -20,7 +20,7 @@ LIGHT_REFERENCES_TEMPORARY = True  # Informational notice, not a warning fault.
 # gain 1/8, integration 25 ms. Do not use 65535 as a peak reference.
 # 0-3000 is a convenient test scale, NOT verified outdoor calibration.
 
-# --- Soil decisions ---
+# Soil decisions
 SOIL_START_PERCENT = 25       # Start only BELOW this percentage.
 SOIL_TARGET_PERCENT = 60      # Wet target: AT OR ABOVE this percentage.
 CONFIRM_READINGS = 10         # Required consecutive readings.
@@ -28,16 +28,16 @@ CONFIRM_WINDOW = 30           # Maximum readings per confirmation assessment.
 ADC_SAMPLES_PER_READING = 10  # Average this many ADC samples per reading.
 SOIL_SAMPLE_INTERVAL_MS = 100 # Approximately 0.1 s between averaged readings.
 
-# --- Watering times / dose limit ---
+# Watering times / dose limit
 SOIL_CHECK_SECONDS = 30   # 2 hours between eligible routine checks.
-PUMP_DOSE_SECONDS = 50           # Maximum per dose; may stop EARLIER.
+PUMP_DOSE_SECONDS = 20           # Maximum per dose; may stop EARLIER.
 SOAK_SECONDS = 30 * 60            # 30 minutes after EACH dose.
 MAX_DOSES = 3                     # Interrupted/early-stopped doses count.
 WATER_LOCKOUT_SECONDS = 24 * 60 * 60  # 24 h from POST-SOAK wet confirmation.
 PUMP_FLOW_ML_PER_MIN = 60          # Display estimate only; not feedback.
 # At this measured flow, a FULL 100-second dose is approximately 100 mL.
 
-# --- Temperature / shade thresholds: Fahrenheit ---
+# Temperature and shade
 SHADE_CLOSE_F = 86       # Close when temperature >=86 AND light >=80%.
 SHADE_EMERGENCY_F = 95   # Close regardless of light; overrides reopening.
 SHADE_OPEN_F = 81        # Below 95 F, reopen at <=81 F OR light <70%.
@@ -46,9 +46,10 @@ LIGHT_OPEN_PERCENT = 50
 ENVIRONMENT_INTERVAL_SECONDS = 10  # Normal temperature/light reads: 2 min.
 SENSOR_RETRY_SECONDS = 10          # Retry failed sensors: 2 min.
 
-# --- Servo: YOUR tested positions / selected movement speed ---
+# Servo
 SERVO_OPEN_US = 1500
-SERVO_CLOSED_US = 2325
+SERVO_CLOSED_US = 2350
+STARTUP_SHADE_CLOSED = False
 SERVO_STEP_US = 4
 SERVO_STEP_INTERVAL_MS = 20
 SERVO_SETTLE_MS = 500         # Hold pulses briefly after each normal movement.
@@ -56,20 +57,20 @@ SERVO_STARTUP_HOLD_MS = 1000  # Unknown starting angle: command CLOSED directly.
 # Startup movement may be abrupt: there is no position-feedback sensor.
 # Pulses stop afterward. The mechanism MUST hold without those pulses.
 
-# --- Estimated sunlight ---
+# Estimated sunlight
 SUNLIGHT_MIN_PERCENT = 50
 SUNLIGHT_TARGET_HOURS = 6
 SUNLIGHT_PERIOD_SECONDS = 24 * 60 * 60
 # Counts only with valid light >=50% and canopy commanded/settled OPEN.
 # Uses the last sampled light level between scheduled reads; estimate only.
 
-# --- Startup / warning / console ---
+# Startup
 STARTUP_STABILIZE_SECONDS = 5
 LED_HALF_PERIOD_MS = 500       # 0.5 s ON, 0.5 s OFF while warning is active.
 STATUS_INTERVAL_SECONDS = 10   # Console only; does NOT trigger sensor reads.
 LOOP_SLEEP_MS = 10
 
-# --- Wiring: GPIO numbers, NOT physical pin numbers ---
+# Wiring: GPIO numbers
 PUMP_GPIO = 16       # XY-MOS TRIG/PWM; active HIGH.
 SERVO_GPIO = 14
 SOIL_GPIO = 26       # ADC0, physical pin 31.
@@ -80,9 +81,6 @@ LED_GPIO = 25        # Original Raspberry Pi Pico onboard LED (not Pico W).
 I2C_FREQUENCY = 100000
 LIGHT_ADDRESS = 0x10
 
-# ======================================================================
-# PROGRAM LOGIC -- normally no edits needed below this line.
-# ======================================================================
 
 def percent_between(value, low, high):
     return max(0.0, min(100.0, 100.0 * (value - low) / (high - low)))
@@ -154,6 +152,8 @@ class PlantPot:
         self.soil_percent = None
         self.temp_ok = False
         self.light_ok = False
+        self.temp_checked = False
+        self.light_checked = False
         self.soil_ok = False
         self.next_temp = 0
         self.next_light = 0
@@ -161,7 +161,7 @@ class PlantPot:
         self.last_soil_time = -1000000
         self.light_initialized = False
 
-        self.desired_closed = True
+        self.desired_closed = STARTUP_SHADE_CLOSED
         self.shade_closed = None  # Last completed command, NOT measured position.
         self.servo_target = None
         self.servo_us = None
@@ -195,7 +195,7 @@ class PlantPot:
         if self.config_error:
             print("CONFIGURATION ERROR:", self.config_error)
         else:
-            self.start_servo(True)
+            self.start_servo(self.desired_closed)
         print("Restart resets dose history, lockout and sunlight totals.")
 
     def log(self, message):
@@ -253,6 +253,7 @@ class PlantPot:
     def service_environment(self):
         # Separate operations: temperature, then light. Never parallel reads.
         if self.now >= self.next_temp:
+            self.temp_checked = True 
             try:
                 self.temperature_sensor.measure()
                 temp_c = self.temperature_sensor.temperature()
@@ -275,6 +276,7 @@ class PlantPot:
                     self.light_initialized = True
                     self.next_light = self.now + 100  # First conversion wait.
                 else:
+                    self.light_checked = True
                     data = self.i2c.readfrom_mem(LIGHT_ADDRESS, 0x04, 2)
                     raw = data[0] | (data[1] << 8)
                     if raw == 65535:
@@ -284,15 +286,20 @@ class PlantPot:
                     self.light_ok = True
                     self.next_light = self.now + ENVIRONMENT_INTERVAL_SECONDS * 1000
             except (OSError, ValueError) as error:
+                self.light_checked = True
                 self.light_ok = False
                 self.light_initialized = False
                 self.next_light = self.now + SENSOR_RETRY_SECONDS * 1000
                 self.log("LIGHT ERROR: " + str(error))
 
-        if not self.environment_ok():
+        if ((self.temp_checked and not self.temp_ok)
+                or (self.light_checked and not self.light_ok)):
+            # A real sensor failure still requests safe closure.
             self.desired_closed = True
-        elif self.temp_f >= SHADE_EMERGENCY_F:
+        elif self.temp_ok and self.temp_f >= SHADE_EMERGENCY_F:
             self.desired_closed = True
+        elif not (self.temp_checked and self.light_checked):
+            return
         elif self.temp_f >= SHADE_CLOSE_F and self.light_percent >= LIGHT_CLOSE_PERCENT:
             self.desired_closed = True
         elif self.temp_f <= SHADE_OPEN_F or self.light_percent < LIGHT_OPEN_PERCENT:
@@ -560,8 +567,10 @@ class PlantPot:
         elif not self.config_error:
             self.service_servo()
 
-        warning = bool(self.config_error or self.watering_fault or
-                       (self.startup_done and not self.all_sensors_ok()))
+        sensor_warning = ((self.temp_checked and not self.temp_ok)
+                          or (self.light_checked and not self.light_ok)
+                          or (self.startup_done and not self.soil_ok))
+        warning = bool(self.config_error or self.watering_fault or sensor_warning)
         self.led.value(1 if warning and (self.now // LED_HALF_PERIOD_MS) % 2 == 0 else 0)
         self.sun_counting = bool(
             self.startup_done and not self.config_error and self.light_ok
