@@ -29,7 +29,7 @@ ADC_SAMPLES_PER_READING = 10  # Average this many ADC samples per reading.
 SOIL_SAMPLE_INTERVAL_MS = 100 # Approximately 0.1 s between averaged readings.
 
 # Watering times / dose limit
-SOIL_CHECK_SECONDS = 30   # 2 hours between eligible routine checks.
+SOIL_CHECK_SECONDS = 2 * 60 * 60   # 2 hours between eligible routine checks.
 PUMP_DOSE_SECONDS = 20           # Maximum per dose; may stop EARLIER.
 SOAK_SECONDS = 30 * 60            # 30 minutes after EACH dose.
 MAX_DOSES = 3                     # Interrupted/early-stopped doses count.
@@ -41,10 +41,14 @@ PUMP_FLOW_ML_PER_MIN = 60          # Display estimate only; not feedback.
 SHADE_CLOSE_F = 86       # Close when temperature >=86 AND light >=80%.
 SHADE_EMERGENCY_F = 95   # Close regardless of light; overrides reopening.
 SHADE_OPEN_F = 81        # Below 95 F, reopen at <=81 F OR light <70%.
-LIGHT_CLOSE_PERCENT = 60
-LIGHT_OPEN_PERCENT = 50
-ENVIRONMENT_INTERVAL_SECONDS = 10  # Normal temperature/light reads: 2 min.
-SENSOR_RETRY_SECONDS = 10          # Retry failed sensors: 2 min.
+SHADE_LIGHT_CURVE = (
+    (50, 20),
+    (60, 40),
+    (70, 60),
+    (80, 100),
+)
+ENVIRONMENT_INTERVAL_SECONDS =  60  # Normal temperature/light reads: 1 min.
+SENSOR_RETRY_SECONDS = 60          # Retry failed sensors: 1 min.
 
 # Servo
 SERVO_OPEN_US = 1500
@@ -85,6 +89,20 @@ LIGHT_ADDRESS = 0x10
 def percent_between(value, low, high):
     return max(0.0, min(100.0, 100.0 * (value - low) / (high - low)))
 
+def shade_for_light(light_percent):
+    if light_percent < SHADE_LIGHT_CURVE[0][0]:
+        return 0.0
+    for index in range(1, len(SHADE_LIGHT_CURVE)):
+        light0, shade0 = SHADE_LIGHT_CURVE[index - 1]
+        light1, shade1 = SHADE_LIGHT_CURVE[index]
+        if light_percent <= light1:
+            fraction = (light_percent - light0) / (light1 - light0)
+            return shade0 + fraction * (shade1 - shade0)
+    return float(SHADE_LIGHT_CURVE[-1][1])
+
+def shade_to_pulse(shade_percent):
+    fraction = max(0.0, min(100.0, shade_percent)) / 100
+    return int(round(SERVO_OPEN_US + fraction * (SERVO_CLOSED_US - SERVO_OPEN_US)))
 
 def validate_settings():
     if not (0 < SOIL_WET_RAW < SOIL_DRY_RAW < 65535):
@@ -97,6 +115,16 @@ def validate_settings():
         raise ValueError("Temperature thresholds must be OPEN < CLOSE < EMERGENCY")
     if not (0 <= LIGHT_OPEN_PERCENT < LIGHT_CLOSE_PERCENT <= 100):
         raise ValueError("Light thresholds must be OPEN < CLOSE within 0-100")
+    if len(SHADE_LIGHT_CURVE) < 2:
+        raise ValueError("Shade light curve needs at least two points")
+    previous_light = -1
+    previous_shade = -1
+    for light, shade in SHADE_LIGHT_CURVE:
+        if not (0 <= light <= 100 and 0 <= shade <= 100):
+            raise ValueError("Shade curve points must be within 0-100 percent")
+        if light <= previous_light or shade < previous_shade:
+            raise ValueError("Curve light points must increase; shade must not decrease")
+        previous_light, previous_shade = light, shade
     if not (0 <= SUNLIGHT_MIN_PERCENT <= 100):
         raise ValueError("Sunlight threshold must be within 0-100")
     if CONFIRM_READINGS < 1 or CONFIRM_WINDOW < CONFIRM_READINGS:
@@ -161,9 +189,10 @@ class PlantPot:
         self.last_soil_time = -1000000
         self.light_initialized = False
 
-        self.desired_closed = STARTUP_SHADE_CLOSED
-        self.shade_closed = None  # Last completed command, NOT measured position.
+        self.desired_shade_percent = 100.0 if STARTUP_SHADE_CLOSED else 0.0
+        self.shade_percent = None  # Last completed command, NOT measured position.
         self.servo_target = None
+        self.servo_target_percent = None
         self.servo_us = None
         self.servo_next_step = 0
         self.servo_release_at = None
@@ -195,7 +224,7 @@ class PlantPot:
         if self.config_error:
             print("CONFIGURATION ERROR:", self.config_error)
         else:
-            self.start_servo(self.desired_closed)
+            self.start_servo(self.desired_shade_percent)
         print("Restart resets dose history, lockout and sunlight totals.")
 
     def log(self, message):
@@ -213,11 +242,20 @@ class PlantPot:
     def set_pulse(self, pulse_us):
         self.servo.duty_u16(int(pulse_us * 65535 / 20000))
 
-    def start_servo(self, closed):
+    def shade_at_request(self):
+        return (self.shade_percent is not None and not self.servo_busy()
+                and self.servo_us == shade_to_pulse(self.desired_shade_percent))
+
+    def more_shade_requested(self):
+        return (self.shade_percent is not None and not self.shade_at_request()
+                and self.desired_shade_percent > self.shade_percent)
+
+    def start_servo(self, shade_percent):
         # Call only while the pump's commanded dose is stopped.
         self.pump.value(0)
-        self.servo_target = SERVO_CLOSED_US if closed else SERVO_OPEN_US
-        self.log("SHADE moving " + ("CLOSED" if closed else "OPEN"))
+        self.servo_target_percent = max(0.0, min(100.0, shade_percent))
+        self.servo_target = shade_to_pulse(self.servo_target_percent)
+        self.log("SHADE moving to " + str(round(self.servo_target_percent, 1)) + "% closed")
         if self.servo_us is None:
             self.servo_us = self.servo_target
             self.set_pulse(self.servo_us)
@@ -229,16 +267,18 @@ class PlantPot:
 
     def service_servo(self):
         if not self.servo_busy():
-            if self.state != "PUMPING" and self.shade_closed != self.desired_closed:
-                self.start_servo(self.desired_closed)
+            if self.state != "PUMPING" and not self.shade_at_request():
+                self.start_servo(self.desired_shade_percent)
             return
         if self.servo_release_at is not None:
             if self.now >= self.servo_release_at:
                 self.servo.duty_u16(0)
-                self.shade_closed = self.servo_target == SERVO_CLOSED_US
+                self.shade_percent = self.servo_target_percent
                 self.servo_target = None
+                self.servo_target_percent = None
                 self.servo_release_at = None
-                self.log("SHADE settled; pulses OFF")
+                self.log("SHADE settled at " + str(round(self.shade_percent, 1))
+                         + "% closed; pulses OFF")
             return
         if self.now >= self.servo_next_step:
             if self.servo_us < self.servo_target:
@@ -295,15 +335,15 @@ class PlantPot:
         if ((self.temp_checked and not self.temp_ok)
                 or (self.light_checked and not self.light_ok)):
             # A real sensor failure still requests safe closure.
-            self.desired_closed = True
+            self.desired_shade_percent = 100.0
         elif self.temp_ok and self.temp_f >= SHADE_EMERGENCY_F:
-            self.desired_closed = True
+            self.desired_closed = 100.0
         elif not (self.temp_checked and self.light_checked):
             return
-        elif self.temp_f >= SHADE_CLOSE_F and self.light_percent >= LIGHT_CLOSE_PERCENT:
-            self.desired_closed = True
-        elif self.temp_f <= SHADE_OPEN_F or self.light_percent < LIGHT_OPEN_PERCENT:
-            self.desired_closed = False
+        elif self.temp_f <= SHADE_OPEN_F or self.light_percent < SHADE_LIGHT_CURVE[0][0]:
+            self.desired_shade_percent = 0.0
+        elif self.temp_f >= SHADE_CLOSE_F:
+            self.desired_shade_percent = shade_for_light(self.light_percent)
         # Between thresholds: retain the previous request.
 
     def read_soil(self):
@@ -404,7 +444,7 @@ class PlantPot:
             if not self.all_sensors_ok():
                 self.stop_dose("sensor problem")
                 return
-            if self.desired_closed and self.shade_closed is not True:
+            if self.more_shade_requested():
                 self.stop_dose("close canopy before continuing")
                 return
             if self.now - self.pump_started >= PUMP_DOSE_SECONDS * 1000:
@@ -438,7 +478,7 @@ class PlantPot:
             if not self.all_sensors_ok():
                 self.ready_reconfirm = True
                 return
-            if self.servo_busy() or self.shade_closed != self.desired_closed:
+            if not self.shade_at_request():
                 return
             # If blocked for a while, obtain a fresh streak before starting.
             freshness_ms = CONFIRM_WINDOW * SOIL_SAMPLE_INTERVAL_MS
@@ -525,7 +565,8 @@ class PlantPot:
               show(self.soil_percent) if self.soil_ok else "ERROR/WAIT",
               "| soil age s:", show((self.now - self.last_soil_time) / 1000)
               if self.last_soil_time >= 0 else "--")
-        print("Shade requested:", "CLOSED" if self.desired_closed else "OPEN",
+        print("Shade requested % closed:", show(self.desired_shade_percent),
+              "| last completed %:", show(self.shade_percent),
               "| moving:", self.servo_busy(), "| sunlight h:", show(self.sunlight_ms / 3600000))
         if self.state == "PUMPING":
             remaining = max(0, PUMP_DOSE_SECONDS - (self.now - self.pump_started) / 1000)
@@ -557,7 +598,7 @@ class PlantPot:
             # Stop a dose before any requested shade-closing movement.
             if self.state == "PUMPING" and (
                 not self.all_sensors_ok()
-                or (self.desired_closed and self.shade_closed is not True)
+                or self.more_shade_requested()
             ):
                 self.stop_dose("sensor warning or canopy-closing request")
 
@@ -575,7 +616,8 @@ class PlantPot:
         self.sun_counting = bool(
             self.startup_done and not self.config_error and self.light_ok
             and self.light_percent >= SUNLIGHT_MIN_PERCENT
-            and not self.desired_closed and self.shade_closed is False
+            # Unchanged conservative exposure rule: partial closure does not count.
+            and self.desired_shade_percent == 0 and self.shade_percent == 0
             and not self.servo_busy()
         )
         self.status()
