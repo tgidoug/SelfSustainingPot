@@ -113,8 +113,6 @@ def validate_settings():
         raise ValueError("Require 0 <= soil START < TARGET <= 100")
     if not (SHADE_OPEN_F < SHADE_CLOSE_F < SHADE_EMERGENCY_F):
         raise ValueError("Temperature thresholds must be OPEN < CLOSE < EMERGENCY")
-    if not (0 <= LIGHT_OPEN_PERCENT < LIGHT_CLOSE_PERCENT <= 100):
-        raise ValueError("Light thresholds must be OPEN < CLOSE within 0-100")
     if len(SHADE_LIGHT_CURVE) < 2:
         raise ValueError("Shade light curve needs at least two points")
     previous_light = -1
@@ -337,7 +335,7 @@ class PlantPot:
             # A real sensor failure still requests safe closure.
             self.desired_shade_percent = 100.0
         elif self.temp_ok and self.temp_f >= SHADE_EMERGENCY_F:
-            self.desired_closed = 100.0
+            self.desired_shade_percent = 100.0
         elif not (self.temp_checked and self.light_checked):
             return
         elif self.temp_f <= SHADE_OPEN_F or self.light_percent < SHADE_LIGHT_CURVE[0][0]:
