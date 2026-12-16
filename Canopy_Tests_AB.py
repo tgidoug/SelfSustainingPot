@@ -1,77 +1,3 @@
-from machine import Pin, PWM
-import time
-
-
-SERVO_GPIO = 14
-SERVO_OPEN_US = 1500
-SERVO_CLOSED_US = 2350
-SERVO_STEP_US = 4
-SERVO_STEP_INTERVAL_MS = 20
-
-APPROACH_SETTLE_MS = 2000
-MEASUREMENT_HOLD_MS = 5000
-TEST_A_CHOICES = (10, 30, 50, 70, 90)
-TEST_B_CHOICES = (10, 50, 90)
-DRIFT_CHECKPOINTS_SECONDS = (10, 60)
-
-
-pump = Pin(16, Pin.OUT, value=0)
-servo = PWM(Pin(SERVO_GPIO), freq=50, duty_u16=0)
-current_us = None  
-
-
-def set_pulse(pulse_us):
-    servo.duty_u16(int(round(pulse_us * 65535 / 20000)))
-
-
-def move_to(percent):
-    global current_us
-    target_us = int(round(
-        SERVO_OPEN_US
-        + (percent / 100) * (SERVO_CLOSED_US - SERVO_OPEN_US)
-    ))
-    if current_us is None:
-        current_us = target_us
-        set_pulse(current_us)
-    else:
-        set_pulse(current_us)
-        while current_us != target_us:
-            if current_us < target_us:
-                current_us = min(current_us + SERVO_STEP_US, target_us)
-            else:
-                current_us = max(current_us - SERVO_STEP_US, target_us)
-            set_pulse(current_us)
-            time.sleep_ms(SERVO_STEP_INTERVAL_MS)
-    return target_us
-
-
-def ask_target(choices):
-    options = "/".join(str(value) for value in choices)
-    while True:
-        entry = input("Closure % (" + options + "), M = menu, Q = quit: ").strip().lower()
-        if entry in ("m", "q"):
-            return entry
-        try:
-            target = int(entry.rstrip("%").strip())
-        except ValueError:
-            print("Enter one of the listed percentages, M or Q.")
-            continue
-        if target in choices:
-            return target
-        print("Allowed percentages:", options)
-
-def ask_approach():
-    while True:
-        entry = input("Approach from OPEN (o) or CLOSED (c)? M = menu, Q = quit: ").strip().lower()
-        if entry in ("o", "c", "m", "q"):
-            return entry
-        print("Enter o, c, M or Q. No movement performed.")
-
-
-def approach_target(endpoint, target):
-    print("Moving to approach endpoint:", endpoint, "%")
-    move_to(endpoint)
-    time.sleep_ms(APPROACH_SETTLE_MS)
     print("Moving to target:", target, "%")
     pulse = move_to(target)
     print("TARGET COMMAND REACHED - PWM enabled for 2 seconds.")
@@ -104,7 +30,7 @@ def run_test_b(number, target):
         print("PULSES OFF | t = 0 s. Servo supply remains connected.")
         print("Record the held angle from just BEFORE pulses stopped.")
 
-        
+        # Deadlines are relative to pulse removal, not successive sleep calls.
         for seconds in DRIFT_CHECKPOINTS_SECONDS:
             while time.ticks_diff(time.ticks_ms(), released_at) < seconds * 1000:
                 time.sleep_ms(20)
@@ -130,9 +56,12 @@ def main():
     print("Pulses are OFF while waiting for input. Use a non-loading catch.")
     print("Angles are measured by YOU, not by this program.")
     print("Ctrl+C stops an active movement or timed test.")
+    print("R or 0 resets open at either test's input prompts; it is not a trial.")
+    print("Opening the A/B menu automatically commands 0 % open.")
 
     while True:
         if test is None:
+            reset_open()
             print("\nA = positioning repeatability (10/30/50/70/90 %)")
             print("B = pulse-off holding drift (10/50/90 %; 60 seconds)")
             choice = input("Choose A or B, or Q to quit: ").strip().upper()
@@ -142,7 +71,7 @@ def main():
                 print("Enter A, B or Q.")
                 continue
             test = choice
-            print("\nTEST", test, "selected. M returns to the A/B menu.")
+            print("\nTEST", test, "selected. R/0 resets open; M returns to the A/B menu.")
 
         target = ask_target(TEST_A_CHOICES if test == "A" else TEST_B_CHOICES)
         if target == "q":
@@ -175,4 +104,3 @@ if __name__ == "__main__":
         servo.duty_u16(0)
         servo.deinit()
         Pin(SERVO_GPIO, Pin.OUT, value=0)
-        print("Test ended. Pump OFF; servo pulses OFF. Canopy may move under gravity.")
