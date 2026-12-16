@@ -637,7 +637,7 @@ def main():
             controller.step()
             time.sleep_ms(LOOP_SLEEP_MS)
     except KeyboardInterrupt:
-        print("\nStopped by user")
+        print("\nStopped by user") # Only if connected to computer 
     finally:
         pump.value(0)
         if controller is not None:
