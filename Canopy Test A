@@ -1,1 +1,105 @@
+from machine import Pin, PWM
+import dht
+import time
 
+SERVO_GPIO = 14
+SERVO_OPEN_US = 1500
+SERVO_CLOSED_US = 2350
+SERVO_STEP_US = 4
+SERVO_STEP_INTERVAL_MS = 20
+
+APPROACH_SETTLE_MS = 2000
+MEASUREMENT_HOLD_MS = 2000
+CHOICES = (10, 30, 50, 70, 90)
+
+# Keep the existing pump trigger LOW. 
+pump = Pin(16, Pin.OUT, value=0)
+servo = PWM(Pin(SERVO_GPIO), freq=50, duty_u16=0)
+current_us = None  
+
+
+def set_pulse(pulse_us):
+    servo.duty_u16(int(round(pulse_us * 65535 / 20000)))
+
+
+def move_to(percent):
+    global current_us
+    target_us = int(round(
+        SERVO_OPEN_US
+        + (percent / 100) * (SERVO_CLOSED_US - SERVO_OPEN_US)
+    ))
+
+    if current_us is None:
+        current_us = target_us
+        set_pulse(current_us)
+    else:
+        set_pulse(current_us)
+        while current_us != target_us:
+            if current_us < target_us:
+                current_us = min(current_us + SERVO_STEP_US, target_us)
+            else:
+                current_us = max(current_us - SERVO_STEP_US, target_us)
+            set_pulse(current_us)
+            time.sleep_ms(SERVO_STEP_INTERVAL_MS)
+    return target_us
+
+
+print("TEST A - CANOPY POSITIONING")
+print("Type 10, 30, 50, 70 or 90 in the Thonny Shell.")
+print("Then choose o = approach from OPEN, c = approach from CLOSED.")
+print("Each trial automatically visits that endpoint before the target.")
+print("Video: measure just BEFORE the PULSES OFF message.")
+print("Pulses remain OFF between trials. Keep a catch under the canopy.")
+print("First command, or resuming after drift, can move abruptly.")
+print("Type q or press Ctrl+C to stop. Disconnect pump power first.\n")
+
+trial = 0
+try:
+    while True:
+        entry = input("Closure % (10/30/50/70/90) or q: ").strip().lower()
+        if entry == "q":
+            break
+        try:
+            target = int(entry.rstrip("%").strip())
+        except ValueError:
+            print("Enter one of the five percentages.")
+            continue
+        if target not in CHOICES:
+            print("Allowed: 10, 30, 50, 70, 90.")
+            continue
+
+        approach = input("Approach from OPEN (o) or CLOSED (c)? ").strip().lower()
+        if approach == "q":
+            break
+        if approach not in ("o", "c"):
+            print("Enter o or c. No movement performed.")
+            continue
+
+        trial += 1
+        direction = "closing" if approach == "o" else "opening"
+        endpoint = 0 if approach == "o" else 100
+        print("TRIAL", trial, "| target:", target, "% | approach:", direction)
+        try:
+            print("Moving to approach endpoint:", endpoint, "%")
+            move_to(endpoint)
+            time.sleep_ms(APPROACH_SETTLE_MS)
+
+            print("Moving to target:", target, "%")
+            pulse = move_to(target)
+            print("TARGET COMMAND REACHED - holding PWM for 2 seconds")
+            time.sleep_ms(MEASUREMENT_HOLD_MS)
+        finally:
+            servo.duty_u16(0)
+
+        print("PULSES OFF - measure the video frame just BEFORE this event.")
+        print("Record: trial", trial, "|", target, "% |", pulse, "us |", direction)
+        print("Record the measured angle manually; this program cannot sense it.\n")
+
+except (KeyboardInterrupt, EOFError):
+    print("\nTest interrupted.")
+finally:
+    pump.value(0)
+    servo.duty_u16(0)
+    servo.deinit()
+    Pin(SERVO_GPIO, Pin.OUT, value=0)
+    print("Test ended. Pump OFF; servo pulses OFF. Canopy may move under gravity.")
