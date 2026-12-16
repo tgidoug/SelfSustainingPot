@@ -1,6 +1,6 @@
 from machine import Pin, PWM
-import dht
 import time
+
 
 SERVO_GPIO = 14
 SERVO_OPEN_US = 1500
@@ -9,12 +9,12 @@ SERVO_STEP_US = 4
 SERVO_STEP_INTERVAL_MS = 20
 
 APPROACH_SETTLE_MS = 2000
-MEASUREMENT_HOLD_MS = 5000
+MEASUREMENT_HOLD_MS = 2000
 TEST_A_CHOICES = (10, 30, 50, 70, 90)
 TEST_B_CHOICES = (10, 50, 90)
 DRIFT_CHECKPOINTS_SECONDS = (10, 60)
 
-# Keep the existing pump trigger LOW. 
+
 pump = Pin(16, Pin.OUT, value=0)
 servo = PWM(Pin(SERVO_GPIO), freq=50, duty_u16=0)
 current_us = None  
@@ -30,7 +30,6 @@ def move_to(percent):
         SERVO_OPEN_US
         + (percent / 100) * (SERVO_CLOSED_US - SERVO_OPEN_US)
     ))
-
     if current_us is None:
         current_us = target_us
         set_pulse(current_us)
@@ -45,6 +44,21 @@ def move_to(percent):
             time.sleep_ms(SERVO_STEP_INTERVAL_MS)
     return target_us
 
+
+def ask_target(choices):
+    options = "/".join(str(value) for value in choices)
+    while True:
+        entry = input("Closure % (" + options + "), M = menu, Q = quit: ").strip().lower()
+        if entry in ("m", "q"):
+            return entry
+        try:
+            target = int(entry.rstrip("%").strip())
+        except ValueError:
+            print("Enter one of the listed percentages, M or Q.")
+            continue
+        if target in choices:
+            return target
+        print("Allowed percentages:", options)
 
 def ask_approach():
     while True:
@@ -90,7 +104,7 @@ def run_test_b(number, target):
         print("PULSES OFF | t = 0 s. Servo supply remains connected.")
         print("Record the held angle from just BEFORE pulses stopped.")
 
-        # Deadlines are relative to pulse removal, not successive sleep calls.
+        
         for seconds in DRIFT_CHECKPOINTS_SECONDS:
             while time.ticks_diff(time.ticks_ms(), released_at) < seconds * 1000:
                 time.sleep_ms(20)
@@ -162,6 +176,3 @@ if __name__ == "__main__":
         servo.deinit()
         Pin(SERVO_GPIO, Pin.OUT, value=0)
         print("Test ended. Pump OFF; servo pulses OFF. Canopy may move under gravity.")
-    servo.deinit()
-    Pin(SERVO_GPIO, Pin.OUT, value=0)
-    print("Test ended. Pump OFF; servo pulses OFF. Canopy may move under gravity.")
