@@ -1,3 +1,99 @@
+from machine import Pin, PWM
+import time
+
+# Your verified servo settings - unchanged
+SERVO_GPIO = 14
+SERVO_OPEN_US = 1500
+SERVO_CLOSED_US = 2350
+SERVO_STEP_US = 4
+SERVO_STEP_INTERVAL_MS = 20
+
+APPROACH_SETTLE_MS = 2000
+MEASUREMENT_HOLD_MS = 2000
+TEST_A_CHOICES = (10, 30, 50, 70, 90)
+TEST_B_CHOICES = (10, 50, 90)
+DRIFT_CHECKPOINTS_SECONDS = (10, 60)
+
+# Pump is never commanded ON. Physical disconnection remains preferable.
+pump = Pin(16, Pin.OUT, value=0)
+servo = PWM(Pin(SERVO_GPIO), freq=50, duty_u16=0)
+current_us = None  # Last COMMAND, not a measured shaft angle
+
+
+def set_pulse(pulse_us):
+    servo.duty_u16(int(round(pulse_us * 65535 / 20000)))
+
+
+def move_to(percent):
+    global current_us
+    target_us = int(round(
+        SERVO_OPEN_US
+        + (percent / 100) * (SERVO_CLOSED_US - SERVO_OPEN_US)
+    ))
+    if current_us is None:
+        # The actual starting position is unknown: first command can jump.
+        current_us = target_us
+        set_pulse(current_us)
+    else:
+        # PWM reactivation after sag can also cause unexpected movement.
+        set_pulse(current_us)
+        while current_us != target_us:
+            if current_us < target_us:
+                current_us = min(current_us + SERVO_STEP_US, target_us)
+            else:
+                current_us = max(current_us - SERVO_STEP_US, target_us)
+            set_pulse(current_us)
+            time.sleep_ms(SERVO_STEP_INTERVAL_MS)
+    return target_us
+
+
+def reset_open():
+    # A reset is a positioning command, not a measured test trial.
+    print("Returning canopy to OPEN / 0 %. Keep the sweep clear.")
+    pump.value(0)
+    try:
+        move_to(0)
+        time.sleep_ms(APPROACH_SETTLE_MS)
+    finally:
+        servo.duty_u16(0)
+        pump.value(0)
+    print("0 % open command completed; pulses OFF. Actual position is not sensed.")
+
+
+def ask_target(choices):
+    options = "/".join(str(value) for value in choices)
+    while True:
+        entry = input("Closure % (" + options + "), R/0 = reset open, M = menu, Q = quit: ").strip().lower()
+        if entry in ("r", "0", "0%"):
+            reset_open()
+            continue
+        if entry in ("m", "q"):
+            return entry
+        try:
+            target = int(entry.rstrip("%").strip())
+        except ValueError:
+            print("Enter one of the listed percentages, R/0, M or Q.")
+            continue
+        if target in choices:
+            return target
+        print("Allowed percentages:", options)
+
+
+def ask_approach():
+    while True:
+        entry = input("Approach from OPEN (o) or CLOSED (c)? R/0 = reset open, M = menu, Q = quit: ").strip().lower()
+        if entry in ("r", "0", "0%"):
+            reset_open()
+            continue
+        if entry in ("o", "c", "m", "q"):
+            return entry
+        print("Enter o, c, R/0, M or Q. No movement performed.")
+
+
+def approach_target(endpoint, target):
+    print("Moving to approach endpoint:", endpoint, "%")
+    move_to(endpoint)
+    time.sleep_ms(APPROACH_SETTLE_MS)
     print("Moving to target:", target, "%")
     pulse = move_to(target)
     print("TARGET COMMAND REACHED - PWM enabled for 2 seconds.")
