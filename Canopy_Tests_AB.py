@@ -3,16 +3,16 @@ import time
 
 # Your verified servo settings - unchanged
 SERVO_GPIO = 14
-SERVO_OPEN_US = 1500
-SERVO_CLOSED_US = 2350
+SERVO_OPEN_US = 1475
+SERVO_CLOSED_US = 2400
 SERVO_STEP_US = 4
 SERVO_STEP_INTERVAL_MS = 20
 
 APPROACH_SETTLE_MS = 2000
 MEASUREMENT_HOLD_MS = 5000
-TEST_A_CHOICES = (10, 30, 50, 70, 90)
+TEST_A_CHOICES = (10, 30, 50, 70, 90, 100)
 TEST_B_CHOICES = (10, 50, 90)
-DRIFT_CHECKPOINTS_SECONDS = (10, 60)
+DRIFT_CHECKPOINTS_SECONDS = (10, 45)
 
 # Pump is never commanded ON. Physical disconnection remains preferable.
 pump = Pin(16, Pin.OUT, value=0)
@@ -158,7 +158,7 @@ def main():
     while True:
         if test is None:
             reset_open()
-            print("\nA = positioning repeatability (10/30/50/70/90 %)")
+            print("\nA = positioning repeatability (10/30/50/70/90/100 %)")
             print("B = pulse-off holding drift (10/50/90 %; 60 seconds)")
             choice = input("Choose A or B, or Q to quit: ").strip().upper()
             if choice == "Q":
